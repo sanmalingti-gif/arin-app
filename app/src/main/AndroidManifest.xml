@@ -10,17 +10,16 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <!-- Run commands in Termux (the person grants this in Settings → Terminal). -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
-    <!-- Build mode: install the APKs it builds, and keep building with the screen off. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- REA chats: list the phone's installed apps so their APK can be picked for analysis. -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
-    <!-- Android 11+: let Arin find the phone's speech recognition and voice. -->
     <queries>
         <package android:name="com.termux" />
         <intent>
@@ -50,7 +49,6 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- "Share to Arin" from other apps: text and files of any type. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
@@ -75,30 +73,25 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <!-- Keeps a reply going while Arin is in the background. -->
         <service
             android:name=".app.ReplyService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
-        <!-- Movie Maker: keeps a film planning/rendering with Arin in the background or the screen off. -->
         <service
             android:name=".movie.MovieService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
-        <!-- Build mode: builds apps on GitHub, keeps going when Arin is closed. -->
         <service
             android:name=".builder.BuildService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
-        <!-- Results of commands run in Termux. -->
         <receiver
             android:name=".terminal.TermuxResultReceiver"
             android:exported="false" />
 
-        <!-- The pairing code typed into the "Pair Arin for testing on this phone" notification. -->
         <receiver
             android:name=".terminal.DeviceTest$PairReceiver"
             android:exported="false" />
