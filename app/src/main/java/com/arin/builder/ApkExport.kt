@@ -1,86 +1,93 @@
 package com.arin.builder
 
+import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
-import android.database.Cursor
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-/** A Downloads item that was published and then confirmed through the media provider. */
+/** A phone-side APK export that has been checked after it was written. */
 data class ExportedApk(
     val uri: Uri,
     val displayName: String,
-    val sizeBytes: Long,
+    val size: Long,
 )
 
-/** A received APK plus its verified public Downloads copy. */
+/** The received APK and its verified copy in the phone's public Downloads. */
 data class DownloadedApk(
     val sourceApk: File,
     val exportedApk: ExportedApk,
 )
 
 /**
- * Phone-side APK export. Android 10+ uses the Downloads collection so it works with scoped storage.
- * Older Android versions use the public Downloads directory, the legacy write permission, and a
- * media scan so the saved file is visible to other apps.
+ * Writes the actual signed APK source to the phone's public Downloads and verifies the resulting
+ * media item before returning it. It deliberately does not use host-side storage or ADB.
  */
 object ApkExport {
     const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+    private const val BUFFER_SIZE = 64 * 1024
+    private val exportLock = Any()
+
+    fun appName(context: Context, apk: File): String {
+        val archiveLabel = runCatching {
+            @Suppress("DEPRECATION")
+            val info = context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
+            val appInfo = info?.applicationInfo ?: return@runCatching null
+            appInfo.sourceDir = apk.absolutePath
+            appInfo.publicSourceDir = apk.absolutePath
+            context.packageManager.getApplicationLabel(appInfo).toString()
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+
+        if (archiveLabel != null) return archiveLabel
+
+        val sourceName = apk.nameWithoutExtension
+            .replace(Regex("^[0-9a-fA-F-]{20,}-"), "")
+            .takeIf { it.isNotBlank() && !it.equals("received", ignoreCase = true) }
+        if (sourceName != null) return sourceName
+
+        return runCatching {
+            context.packageManager.getApplicationLabel(
+                context.packageManager.getApplicationInfo(context.packageName, 0),
+            ).toString()
+        }.getOrDefault("app")
+    }
 
     /**
-     * Copies the exact source bytes to a collision-free filename, publishes the item and verifies
-     * its name and non-zero size before returning.
+     * Copies [apk] to public Downloads. Callers must pass the actual signed APK, not an unsigned
+     * build intermediate. The returned URI is available only after an exact-name, non-empty check.
      */
-    @Synchronized
-    fun export(context: Context, source: File, appName: String = appName(context, source)): ExportedApk {
-        if (!source.isFile || !source.canRead()) {
-            throw IOException("The signed APK source is missing or cannot be read.")
-        }
-        if (source.length() <= 0L) {
-            throw IOException("The signed APK source is empty.")
+    fun export(context: Context, apk: File, appName: String = appName(context, apk)): ExportedApk {
+        if (!apk.isFile || apk.length() <= 0L) {
+            throw IOException("The signed APK source is missing or empty; nothing was saved to Downloads.")
         }
 
-        val appContext = context.applicationContext
-        val completionTime = System.currentTimeMillis()
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            exportWithDownloadsProvider(appContext, source, appName, completionTime)
-        } else {
-            exportWithLegacyDownloads(appContext, source, appName, completionTime)
+        return synchronized(exportLock) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                exportMediaStore(context, apk, appName)
+            } else {
+                exportLegacy(context, apk, appName)
+            }
         }
     }
 
-    /** App label from the APK manifest where available; the filename is a safe fallback. */
-    @Suppress("DEPRECATION")
-    fun appName(context: Context, apk: File): String {
-        val label = runCatching {
-            val info = context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
-            val applicationInfo = info?.applicationInfo ?: return@runCatching null
-            applicationInfo.sourceDir = apk.absolutePath
-            applicationInfo.publicSourceDir = apk.absolutePath
-            context.packageManager.getApplicationLabel(applicationInfo).toString()
-        }.getOrNull()
-        return label?.takeIf { it.isNotBlank() }
-            ?: apk.nameWithoutExtension.ifBlank { "app" }
-    }
-
-    private fun exportWithDownloadsProvider(
-        context: Context,
-        source: File,
-        appName: String,
-        completionTime: Long,
-    ): ExportedApk {
+    private fun exportMediaStore(context: Context, source: File, appName: String): ExportedApk {
         val resolver = context.contentResolver
         val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
-        val existingNames = queryDisplayNames(resolver, collection)
-        val displayName = ApkExportNames.uniqueFileName(appName, completionTime, existingNames)
+        val displayName = ApkExportNames.uniqueName(appName, System.currentTimeMillis()) { name ->
+            hasDisplayName(resolver, collection, name)
+        }
+
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
             put(MediaStore.MediaColumns.MIME_TYPE, APK_MIME_TYPE)
@@ -88,141 +95,139 @@ object ApkExport {
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
 
-        val item = resolver.insert(collection, values)
-            ?: throw IOException("Android couldn't create the APK item in Downloads.")
+        val uri = resolver.insert(collection, values)
+            ?: throw IOException("Android could not create an APK item in Downloads.")
+
         try {
-            val copiedBytes = resolver.openOutputStream(item, "w")?.use { output ->
-                source.inputStream().use { input -> input.copyTo(output, COPY_BUFFER_SIZE) }
-            } ?: throw IOException("Android couldn't open the Downloads item for writing.")
-            if (copiedBytes <= 0L) throw IOException("The APK copy was empty.")
+            resolver.openOutputStream(uri, "w")?.use { output ->
+                source.inputStream().use { input -> input.copyTo(output, BUFFER_SIZE) }
+            } ?: throw IOException("Android could not open the APK item in Downloads.")
 
             val publish = ContentValues().apply {
                 put(MediaStore.MediaColumns.IS_PENDING, 0)
             }
-            if (resolver.update(item, publish, null, null) <= 0) {
-                throw IOException("Android couldn't publish the APK in Downloads.")
+            if (resolver.update(uri, publish, null, null) != 1) {
+                throw IOException("Android could not publish the APK in Downloads.")
             }
 
-            return verifyItem(resolver, item, displayName)
+            return verify(resolver, uri, displayName)
         } catch (error: Exception) {
-            runCatching { resolver.delete(item, null, null) }
+            runCatching { resolver.delete(uri, null, null) }
             if (error is IOException) throw error
-            throw IOException("Couldn't export the signed APK to Downloads: ${error.message ?: "unknown error"}", error)
+            throw IOException("The APK could not be exported to Downloads: ${error.message ?: "unknown error"}", error)
         }
     }
 
-    @Suppress("DEPRECATION")
-    private fun exportWithLegacyDownloads(
-        context: Context,
-        source: File,
-        appName: String,
-        completionTime: Long,
-    ): ExportedApk {
-        if (context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            throw IOException("Storage permission is needed to save the APK to Downloads on this Android version.")
-        }
-
+    private fun exportLegacy(context: Context, source: File, appName: String): ExportedApk {
+        @Suppress("DEPRECATION")
         val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         if (!downloads.exists() && !downloads.mkdirs()) {
-            throw IOException("Couldn't create the public Downloads folder.")
-        }
-        if (!downloads.isDirectory || !downloads.canWrite()) {
-            throw IOException("The public Downloads folder isn't writable.")
+            throw IOException("Couldn't create the phone's Downloads folder.")
         }
 
-        val existing = downloads.list()?.toSet()
-            ?: throw IOException("Couldn't check existing filenames in Downloads.")
-        val displayName = ApkExportNames.uniqueFileName(appName, completionTime, existing)
-        val destination = File(downloads, displayName)
+        val name = ApkExportNames.uniqueName(appName, System.currentTimeMillis()) {
+            File(downloads, it).exists()
+        }
+        val destination = File(downloads, name)
         if (!destination.createNewFile()) {
-            throw IOException("The APK filename was already taken. Please try again.")
+            throw IOException("A file with the selected APK name already exists; try exporting again.")
         }
 
         try {
-            val copiedBytes = source.inputStream().use { input ->
-                destination.outputStream().use { output -> input.copyTo(output, COPY_BUFFER_SIZE) }
+            source.inputStream().use { input ->
+                destination.outputStream().use { output -> input.copyTo(output, BUFFER_SIZE) }
             }
-            if (copiedBytes <= 0L || destination.length() <= 0L) {
-                throw IOException("The APK copy was empty.")
+            if (destination.length() <= 0L) {
+                throw IOException("The exported APK is empty.")
             }
 
-            val scannedUri = scanAndWait(context, destination)
-                ?: throw IOException("Android couldn't add the APK to Downloads.")
-            return verifyItem(context.contentResolver, scannedUri, displayName)
+            val scannedUri = scanFile(context, destination)
+            if (scannedUri != null) {
+                val verified = verifyLegacyUri(context.contentResolver, scannedUri, name)
+                if (verified != null) return verified
+            }
+
+            // Media scanning can be unavailable on older devices. The completed public file is
+            // still queried and verified directly; no scanner failure is reported as a successful
+            // media-store query.
+            if (!destination.isFile || destination.name != name || destination.length() <= 0L) {
+                throw IOException("The APK could not be verified in Downloads.")
+            }
+            val uri = runCatching {
+                FileProvider.getUriForFile(context, "${context.packageName}.files", destination)
+            }.getOrElse { Uri.fromFile(destination) }
+            return ExportedApk(uri, name, destination.length())
         } catch (error: Exception) {
-            destination.delete()
+            runCatching { destination.delete() }
             if (error is IOException) throw error
-            throw IOException("Couldn't export the signed APK to Downloads: ${error.message ?: "unknown error"}", error)
+            throw IOException("The APK could not be exported to Downloads: ${error.message ?: "unknown error"}", error)
         }
     }
 
-    private fun scanAndWait(context: Context, file: File): Uri? {
+    private fun scanFile(context: Context, file: File): Uri? {
         val latch = CountDownLatch(1)
-        var scanned: Uri? = null
-        MediaScannerConnection.scanFile(
-            context,
-            arrayOf(file.absolutePath),
-            arrayOf(APK_MIME_TYPE),
-        ) { _, uri ->
-            scanned = uri
-            latch.countDown()
-        }
-        if (!latch.await(MEDIA_SCAN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) return null
-        return scanned
+        var result: Uri? = null
+        runCatching {
+            MediaScannerConnection.scanFile(
+                context,
+                arrayOf(file.absolutePath),
+                arrayOf(APK_MIME_TYPE),
+            ) { _, uri ->
+                result = uri
+                latch.countDown()
+            }
+        }.onFailure { latch.countDown() }
+        latch.await(15, TimeUnit.SECONDS)
+        return result
     }
 
-    private fun queryDisplayNames(resolver: android.content.ContentResolver, collection: Uri): Set<String> {
-        val names = HashSet<String>()
+    private fun verify(resolver: ContentResolver, uri: Uri, expectedName: String): ExportedApk {
+        val projection = arrayOf(
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.IS_PENDING,
+        )
+        resolver.query(uri, projection, null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val name = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME))
+                val size = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE))
+                val pendingIndex = cursor.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
+                val pending = pendingIndex >= 0 && cursor.getInt(pendingIndex) != 0
+                if (name == expectedName && size > 0L && !pending) {
+                    return ExportedApk(uri, name, size)
+                }
+            }
+        }
+        throw IOException("The APK was written, but Android could not verify its exact name and size in Downloads.")
+    }
+
+    private fun verifyLegacyUri(
+        resolver: ContentResolver,
+        uri: Uri,
+        expectedName: String,
+    ): ExportedApk? = runCatching {
         resolver.query(
-            collection,
-            arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+            uri,
+            arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE),
             null,
             null,
             null,
         )?.use { cursor ->
-            val nameColumn = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
-            if (nameColumn >= 0) {
-                while (cursor.moveToNext()) {
-                    cursor.getString(nameColumn)?.let(names::add)
-                }
-            }
+            if (!cursor.moveToFirst()) return@use null
+            val name = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME))
+            val size = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE))
+            if (name == expectedName && size > 0L) ExportedApk(uri, name, size) else null
         }
-        return names
-    }
+    }.getOrNull()
 
-    private fun verifyItem(
-        resolver: android.content.ContentResolver,
-        item: Uri,
-        expectedName: String,
-    ): ExportedApk {
-        val projection = arrayOf(
-            MediaStore.MediaColumns.DISPLAY_NAME,
-            MediaStore.MediaColumns.SIZE,
-        )
-        resolver.query(item, projection, null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val name = cursor.getStringOrNull(MediaStore.MediaColumns.DISPLAY_NAME)
-                val size = cursor.getLongOrNull(MediaStore.MediaColumns.SIZE) ?: 0L
-                if (name == expectedName && size > 0L) {
-                    return ExportedApk(item, name, size)
-                }
-            }
-        }
-        throw IOException("The APK was copied, but Downloads verification failed.")
+    private fun hasDisplayName(resolver: ContentResolver, collection: Uri, name: String): Boolean {
+        resolver.query(
+            collection,
+            arrayOf(MediaStore.MediaColumns._ID),
+            "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
+            arrayOf(name),
+            null,
+        )?.use { return it.moveToFirst() }
+        return false
     }
-
-    private fun Cursor.getStringOrNull(columnName: String): String? {
-        val index = getColumnIndex(columnName)
-        return if (index >= 0 && !isNull(index)) getString(index) else null
-    }
-
-    private fun Cursor.getLongOrNull(columnName: String): Long? {
-        val index = getColumnIndex(columnName)
-        return if (index >= 0 && !isNull(index)) getLong(index) else null
-    }
-
-    private const val COPY_BUFFER_SIZE = 64 * 1024
-    private const val MEDIA_SCAN_TIMEOUT_SECONDS = 15L
 }

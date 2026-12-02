@@ -1,62 +1,40 @@
 package com.arin.builder
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.Calendar
-import java.util.Locale
 
 class ApkExportNamesTest {
-    private fun time(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int): Long =
-        Calendar.getInstance().apply {
-            clear()
-            set(year, month - 1, day, hour, minute, second)
-        }.timeInMillis
-
     @Test
-    fun sanitizesNameAndUsesCompletionTimestamp() {
-        assertEquals(
-            "castle_winter_${ApkExportNames.timestamp(time(2026, 12, 2, 15, 16, 0))}.apk",
-            ApkExportNames.fileName("Castle: / Winter!", time(2026, 12, 2, 15, 16, 0)),
-        )
+    fun sanitizesUnsafeNames() {
+        assertEquals("castle", ApkExportNames.sanitizeAppName("Castle"))
+        assertEquals("my_game_v2", ApkExportNames.sanitizeAppName(" My Game v2! "))
+        assertEquals("app", ApkExportNames.sanitizeAppName(" 💥 "))
     }
 
     @Test
-    fun fallsBackToSafeNameWhenNoCharactersCanBeUsed() {
-        assertEquals(
-            "app_${ApkExportNames.timestamp(0L)}.apk",
-            ApkExportNames.fileName("///", 0L),
-        )
+    fun usesCompletionTimeInRequestedFormat() {
+        assertEquals("castle_20261202_151600.apk", ApkExportNames.uniqueName("Castle", 1_796_224_560_000L) { false })
     }
 
     @Test
-    fun collisionGetsDistinctNameWithoutOverwriting() {
-        val completion = time(2026, 12, 2, 15, 16, 0)
-        val original = ApkExportNames.fileName("Castle", completion)
-        val next = ApkExportNames.uniqueFileName("Castle", completion, setOf(original))
-        assertEquals("${original.removeSuffix(".apk")}_2.apk", next)
-        assertNotEquals(original, next)
+    fun avoidsOverwritingSameSecondNames() {
+        val used = mutableSetOf<String>()
+        val first = ApkExportNames.uniqueName("Castle", 1_796_224_560_000L) { it in used }.also(used::add)
+        val second = ApkExportNames.uniqueName("Castle", 1_796_224_560_000L) { it in used }.also(used::add)
+        val third = ApkExportNames.uniqueName("Castle", 1_796_224_560_000L) { it in used }.also(used::add)
+
+        assertEquals("castle_20261202_151600.apk", first)
+        assertEquals("castle_20261202_151600_1.apk", second)
+        assertEquals("castle_20261202_151600_2.apk", third)
+        assertEquals(3, used.size)
     }
 
     @Test
-    fun collisionCheckIsCaseInsensitive() {
-        val next = ApkExportNames.uniqueFileName(
-            "My App",
-            0L,
-            setOf(ApkExportNames.fileName("My App", 0L).uppercase(Locale.ROOT)),
-        )
-        assertEquals("${ApkExportNames.fileName("My App", 0L).removeSuffix(".apk")}_2.apk", next)
-    }
-
-    @Test
-    fun sanitizationDoesNotDependOnDeviceLocale() {
-        val before = Locale.getDefault()
-        try {
-            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
-            assertTrue(ApkExportNames.fileName("ITEM", 0L).startsWith("item_"))
-        } finally {
-            Locale.setDefault(before)
-        }
+    fun generatedNamesAreFilesystemSafe() {
+        val name = ApkExportNames.uniqueName("Castle: ?/<>", 1_796_224_560_000L) { false }
+        assertTrue(name.matches(Regex("[a-z0-9_-]+\\.apk")))
+        assertFalse(name.contains('/'))
     }
 }

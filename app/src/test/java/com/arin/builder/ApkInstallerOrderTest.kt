@@ -11,27 +11,28 @@ class ApkInstallerOrderTest {
 
         ApkInstaller.exportBeforeInstall(
             export = {
-                events += "export"
-                "verified-downloads-item"
+                events += "export-start"
+                events += "export-complete"
+                "verified-apk"
             },
             install = { exported ->
-                assertEquals("verified-downloads-item", exported)
+                assertEquals("verified-apk", exported)
                 events += "install"
             },
         )
 
-        assertEquals(listOf("export", "install"), events)
+        assertEquals(listOf("export-start", "export-complete", "install"), events)
     }
 
     @Test
-    fun anExportFailurePreventsAnyInstallAttempt() {
+    fun exportFailurePreventsInstallAttempt() {
         val events = mutableListOf<String>()
 
         assertThrows(IllegalStateException::class.java) {
             ApkInstaller.exportBeforeInstall(
                 export = {
                     events += "export"
-                    throw IllegalStateException("Downloads unavailable")
+                    throw IllegalStateException("export failed")
                 },
                 install = { events += "install" },
             )
