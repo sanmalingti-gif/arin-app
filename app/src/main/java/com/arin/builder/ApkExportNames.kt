@@ -5,39 +5,24 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-/** Creates filesystem-safe Downloads names for exported APKs. */
+/** Filename construction kept separate so timestamp and collision rules can be tested directly. */
 object ApkExportNames {
     private val unsafeCharacters = Regex("[^A-Za-z0-9._-]+")
-    private val repeatedSeparators = Regex("[._-]{2,}")
 
-    fun sanitize(appName: String): String {
+    fun sanitizeAppName(appName: String): String {
         val safe = appName.trim()
             .replace(unsafeCharacters, "_")
-            .replace(repeatedSeparators, "_")
-            .trim('.', '_', '-')
-            .take(80)
-            .trim('.', '_', '-')
+            .trim('.', '_', '-', ' ')
+            .lowercase(Locale.US)
         return safe.ifBlank { "app" }
     }
 
-    fun fileName(
-        appName: String,
-        completionTimeMillis: Long = System.currentTimeMillis(),
-        existingNames: Set<String> = emptySet(),
-        timeZone: TimeZone = TimeZone.getDefault(),
-    ): String {
-        val prefix = "${sanitize(appName)}_${timestamp(completionTimeMillis, timeZone)}"
-        var candidate = "$prefix.apk"
-        var collision = 2
-        while (candidate in existingNames) {
-            candidate = "${prefix}_$collision.apk"
-            collision++
-        }
-        return candidate
+    /** Collision zero is the required name; later collisions get a suffix without overwriting. */
+    fun fileName(appName: String, completionTimeMillis: Long, collision: Int = 0): String {
+        val time = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply {
+            timeZone = TimeZone.getDefault()
+        }.format(Date(completionTimeMillis))
+        val suffix = if (collision <= 0) "" else "_$collision"
+        return "${sanitizeAppName(appName)}_${time}${suffix}.apk"
     }
-
-    private fun timestamp(timeMillis: Long, timeZone: TimeZone): String =
-        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply {
-            this.timeZone = timeZone
-        }.format(Date(timeMillis))
 }
