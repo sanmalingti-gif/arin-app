@@ -4,42 +4,24 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Builds filesystem-safe APK names and selects a free name without replacing an existing item. */
+/** Creates filesystem-safe APK filenames using the time the APK is exported. */
 object ApkExportNames {
-    private val timestampFormat = ThreadLocal.withInitial {
-        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
-    }
+    private val unsafeCharacters = Regex("[^A-Za-z0-9._-]+")
 
-    fun sanitizeAppName(value: String): String {
-        val normalized = value
-            .trim()
-            .lowercase(Locale.ROOT)
-            .replace(Regex("[^a-z0-9]+"), "_")
-            .trim('_')
-            .take(64)
-            .trimEnd('_')
-        return normalized.ifBlank { "app" }
+    fun sanitizeAppName(name: String): String {
+        val sanitized = name.trim()
+            .replace(unsafeCharacters, "_")
+            .trim('.', '_', '-', ' ')
+            .take(80)
+        return sanitized.ifBlank { "app" }
     }
 
     fun timestamp(timeMillis: Long): String =
-        timestampFormat.get().format(Date(timeMillis))
+        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(timeMillis))
 
-    fun fileName(appName: String, timeMillis: Long, collision: Int = 0): String {
-        val base = "${sanitizeAppName(appName)}_${timestamp(timeMillis)}"
-        val suffix = if (collision == 0) "" else "_$collision"
-        return "$base$suffix.apk"
-    }
-
-    /**
-     * Returns the first name not already present. A collision suffix is placed after the timestamp,
-     * so names remain recognizable and no existing APK is overwritten.
-     */
-    fun uniqueFileName(appName: String, timeMillis: Long, exists: (String) -> Boolean): String {
-        var collision = 0
-        while (true) {
-            val candidate = fileName(appName, timeMillis, collision)
-            if (!exists(candidate)) return candidate
-            collision++
-        }
+    /** Collision suffixes are added before .apk, for example name_1.apk. */
+    fun fileName(appName: String, timeMillis: Long, collisionIndex: Int = 0): String {
+        val suffix = if (collisionIndex <= 0) "" else "_$collisionIndex"
+        return "${sanitizeAppName(appName)}_${timestamp(timeMillis)}$suffix.apk"
     }
 }
