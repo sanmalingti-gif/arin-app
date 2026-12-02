@@ -83,9 +83,12 @@ object ApkRebuild {
         val destination = File(outDir, name)
         builtInLinux.inputStream().use { input -> destination.outputStream().use { input.copyTo(it, 1 shl 16) } }
 
-        // This happens on the phone as part of rebuild completion. An ADB or installer failure cannot prevent it.
-        runCatching { ApkInstaller.export(context, destination, ApkExport.appName(context, destination)) }
-            .getOrElse { throw RebuildError(it.message ?: "The signed APK was built, but couldn't be saved to Downloads.") }
+        // Complete and verify the phone-side Downloads export before returning the signed APK.
+        try {
+            ApkInstaller.export(context, destination, ApkExport.appName(context, destination))
+        } catch (error: Exception) {
+            throw RebuildError("The signed APK was created, but could not be saved to Downloads: ${error.message ?: "unknown export error"}")
+        }
         destination
     }
 }

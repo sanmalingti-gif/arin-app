@@ -7,14 +7,14 @@ plugins {
 
 android {
     namespace = "com.arin"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.arin.app"
         minSdk = 26
         // 28, like Termux: Android blocks running programs from app storage for apps targeting 29+,
         // and the built-in Linux (PRoot) needs that. Arin is installed from GitHub, not the Play Store.
-        targetSdk = 28
+        targetSdk = 37
         versionCode = 282
         versionName = "1.32.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

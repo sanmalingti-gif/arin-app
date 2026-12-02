@@ -163,14 +163,14 @@ fun BuildScreen(chat: ChatViewModel, vm: BuildViewModel, onBack: () -> Unit, onO
                     Column {
                         Text(project?.appName ?: "Build app")
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            com.arin.selffix.ModelSwitcher(chat) // switch the API or model (only when you tap)
+                            com.arin.selffix.ModelSwitcher(chat)
                             Text(
                                 "  · ${chat.effort.label}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        com.arin.claudecode.UsageBar(chat) // real usage, at the top
+                        com.arin.claudecode.UsageBar(chat)
                     }
                 },
                 navigationIcon = {
@@ -219,7 +219,6 @@ fun BuildScreen(chat: ChatViewModel, vm: BuildViewModel, onBack: () -> Unit, onO
                             onRetry = if (!item.success && isLast && !vm.running && vm.project != null) {
                                 { resumeBuild(chat, vm) }
                             } else null,
-                            // The code is written: where to build it.
                             onWhere = if (item.message.startsWith(BuildAgent.CODE_READY) && isLast && !vm.running) {
                                 { w -> chat.buildWrittenAt(BuildRunner.projectId, w)?.let { chat.notice = it } }
                             } else null,
@@ -559,10 +558,9 @@ private fun BuildComposer(chat: ChatViewModel, vm: BuildViewModel, onOpenSetting
                     }
                 }
             }
-            com.arin.selffix.ActivityBar("build") // what Arin is doing (helper help marked 🟣)
-            com.arin.selffix.HelperTalkBar(chat) // talking to the AI helper in this message box
+            com.arin.selffix.ActivityBar("build")
+            com.arin.selffix.HelperTalkBar(chat)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // Attach anything: camera, photos & videos, any file of any size, an installed app's APK, an APK file.
                 com.arin.selffix.AttachButton(onUris = { importAll(it) }, onProblem = { problem = it })
                 OutlinedTextField(
                     value = text,
@@ -573,14 +571,12 @@ private fun BuildComposer(chat: ChatViewModel, vm: BuildViewModel, onOpenSetting
                 )
                 Spacer(Modifier.width(8.dp))
                 Button(onClick = {
-                    // A build is running: what you type steers it right away.
                     if (vm.running) {
                         if (text.isNotBlank()) { BuildRunner.current.steer(text); text = "" }
                         return@Button
                     }
                     val zip = attached.firstOrNull { it.isZip }
                     if (project == null && zip != null) {
-                        // An attached project zip: compile it.
                         problem = ready()
                         if (problem == null) {
                             if (android.os.Build.VERSION.SDK_INT >= 33) notifyPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -747,7 +743,6 @@ private fun ProjectList(vm: BuildViewModel, onBack: () -> Unit) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        // Any project can be opened, even while others build (several builds run at once).
                         .clickable { if (vm.openProject(p.id) || current) onBack() }
                         .padding(start = 16.dp, top = 10.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -779,41 +774,44 @@ private fun ProjectList(vm: BuildViewModel, onBack: () -> Unit) {
     }
 }
 
-/** Downloads the APK in the app with a progress bar, checks it, then opens Android's installer. */
+/** Downloads to the phone, exports and verifies before installation, and offers later install/share actions. */
 @Composable
 private fun ApkDownload(url: String) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var size by remember(url) { mutableStateOf<Long?>(null) }
     var progress by remember(url) { mutableStateOf<Float?>(null) }
-    var file by remember(url) { mutableStateOf<java.io.File?>(null) }
+    var downloaded by remember(url) { mutableStateOf<DownloadedApk?>(null) }
     var error by remember(url) { mutableStateOf<String?>(null) }
     androidx.compose.runtime.LaunchedEffect(url) { size = ApkInstaller.check(url) }
 
-    fun install(f: java.io.File) {
-        // Android asks once to allow installing apps from Arin.
-        if (android.os.Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
-            runCatching {
-                context.startActivity(
-                    android.content.Intent(
-                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        android.net.Uri.parse("package:" + context.packageName),
-                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
-            }
-            error = "Allow \"Install unknown apps\" for Arin, come back, and tap Install."
-            return
-        }
-        runCatching { ApkInstaller.install(context, f) }.onFailure { error = it.message }
+    fun install(item: DownloadedApk) {
+        runCatching {
+            ApkInstaller.installExported(context, item.sourceApk, item.exportedApk)
+        }.onFailure { error = it.message ?: "The APK was saved, but Android could not start its installer." }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        val f = file
+        val item = downloaded
         val p = progress
         when {
-            f != null -> {
-                Text("✓ Downloaded ${f.name} — also saved to Downloads/Arin", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                Button(onClick = { install(f) }, modifier = Modifier.fillMaxWidth()) { Text("Install app") }
+            item != null -> {
+                Text(
+                    "Saved to Downloads: ${item.exportedApk.displayName}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { install(item) }, modifier = Modifier.weight(1f)) { Text("Install") }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                ApkInstaller.share(context, item.exportedApk, item.exportedApk.displayName)
+                            }.onFailure { error = it.message ?: "Couldn't share the saved APK." }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Share") }
+                }
             }
             p != null -> UploadBar("Downloading APK…", p)
             else -> Button(
@@ -822,13 +820,14 @@ private fun ApkDownload(url: String) {
                     progress = 0f
                     scope.launch {
                         try {
-                            val downloaded = ApkInstaller.download(context, url) { v ->
-                                scope.launch { progress = v }
+                            val result = ApkInstaller.downloadExported(context, url) { value ->
+                                scope.launch { progress = value }
                             }
-                            file = downloaded
-                            install(downloaded)
+                            downloaded = result
+                            // Preserve the existing download-and-install behavior, after the verified export.
+                            install(result)
                         } catch (e: Exception) {
-                            error = e.message ?: "Download failed."
+                            error = e.message ?: "Download or Downloads export failed."
                         } finally {
                             progress = null
                         }
@@ -836,8 +835,12 @@ private fun ApkDownload(url: String) {
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                val s = size
-                Text("Download & install APK" + if (s != null) " (" + (if (s < 1048576) "${s / 1024} KB" else "%.1f MB".format(s / 1048576.0)) + ")" else "")
+                val expectedSize = size
+                Text(
+                    "Download & install APK" + if (expectedSize != null) {
+                        " (" + (if (expectedSize < 1048576) "${expectedSize / 1024} KB" else "%.1f MB".format(expectedSize / 1048576.0)) + ")"
+                    } else "",
+                )
             }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
