@@ -6,16 +6,16 @@ import org.junit.Test
 
 class ApkInstallerOrderTest {
     @Test
-    fun exportCompletesBeforeInstallIsAttempted() {
+    fun exportsBeforeInstallIsAttempted() {
         val events = mutableListOf<String>()
 
         ApkInstaller.exportBeforeInstall(
             export = {
                 events += "export"
-                "verified-downloads-item"
+                "verified-download-item"
             },
             install = { exported ->
-                assertEquals("verified-downloads-item", exported)
+                assertEquals("verified-download-item", exported)
                 events += "install"
             },
         )
@@ -24,14 +24,14 @@ class ApkInstallerOrderTest {
     }
 
     @Test
-    fun failedExportPreventsAnyInstallAttempt() {
+    fun failedExportPreventsInstallAttempt() {
         val events = mutableListOf<String>()
 
         assertThrows(IllegalStateException::class.java) {
-            ApkInstaller.exportBeforeInstall<String>(
+            ApkInstaller.exportBeforeInstall(
                 export = {
                     events += "export"
-                    throw IllegalStateException("Downloads export failed")
+                    throw IllegalStateException("Downloads unavailable")
                 },
                 install = { events += "install" },
             )
