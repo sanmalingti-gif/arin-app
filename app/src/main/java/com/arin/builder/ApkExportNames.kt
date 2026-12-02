@@ -4,36 +4,41 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** APK Downloads filenames and collision handling, kept separate so naming can be tested without Android. */
-object ApkExportNames {
+/** Builds filesystem-safe, time-stamped names for APKs exported to Downloads. */
+internal object ApkExportNames {
+    private val unsafeCharacters = Regex("[^a-z0-9_-]+")
+    private val repeatedSeparators = Regex("[_-]{2,}")
+
     fun sanitizeAppName(appName: String): String {
         val safe = appName
             .trim()
             .lowercase(Locale.ROOT)
-            .replace(Regex("[^a-z0-9_-]+"), "_")
-            .replace(Regex("_+"), "_")
+            .replace(unsafeCharacters, "_")
+            .replace(repeatedSeparators, "_")
             .trim('_', '-')
+            .take(64)
+            .trimEnd('_', '-')
         return safe.ifBlank { "app" }
     }
 
-    fun timestamp(completionTimeMillis: Long): String =
-        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(completionTimeMillis))
+    fun timestamp(timeMillis: Long): String =
+        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(timeMillis))
 
     /**
-     * Returns the requested timestamped name, or a numbered variant if the name already exists.
-     * The existence check is supplied by the caller so this logic is deterministic in tests.
+     * The first file uses the requested exact name. If it already exists, a numbered suffix is
+     * added before .apk; the supplied existence check is also used by the exporter before writing.
      */
-    fun uniqueName(
+    fun uniqueDisplayName(
         appName: String,
-        completionTimeMillis: Long,
-        exists: (String) -> Boolean,
+        timeMillis: Long,
+        alreadyExists: (String) -> Boolean,
     ): String {
-        val stem = "${sanitizeAppName(appName)}_${timestamp(completionTimeMillis)}"
-        var candidate = "$stem.apk"
-        var collision = 1
-        while (exists(candidate)) {
-            candidate = "${stem}_$collision.apk"
-            collision++
+        val base = "${sanitizeAppName(appName)}_${timestamp(timeMillis)}"
+        var candidate = "$base.apk"
+        var suffix = 1
+        while (alreadyExists(candidate)) {
+            candidate = "${base}_$suffix.apk"
+            suffix++
         }
         return candidate
     }

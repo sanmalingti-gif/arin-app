@@ -10,7 +10,6 @@ import okhttp3.Request
 import java.io.File
 import java.io.IOException
 import java.util.UUID
-import java.util.zip.ZipFile
 
 /** Receives APKs on the phone, exports them, then offers Android installation and sharing. */
 object ApkInstaller {
@@ -30,8 +29,8 @@ object ApkInstaller {
         downloadExported(context, url, onProgress).sourceApk
 
     /**
-     * Receives the remote APK into phone-private temporary storage, validates it, and immediately
-     * exports and verifies it in the phone's public Downloads before the caller can install it.
+     * Receives the remote APK on the phone, validates it, and exports it to the phone's public
+     * Downloads before returning. No ADB status is checked or needed for this export.
      */
     suspend fun downloadExported(
         context: Context,
@@ -65,10 +64,7 @@ object ApkInstaller {
                 }
             }
 
-            if (!isApkContainer(received)) {
-                throw IOException("The downloaded file isn't a valid APK. Try again, or open the link in the browser.")
-            }
-
+            ApkExport.validateSignedApk(received)
             val exported = ApkExport.export(context, received, ApkExport.appName(context, received))
             DownloadedApk(received, exported)
         } catch (error: Exception) {
@@ -82,15 +78,15 @@ object ApkInstaller {
         ApkExport.export(context, apk, appName)
 
     /**
-     * Ordering seam for installation paths. A failing or unavailable export prevents installation
-     * from being attempted, while no installer or ADB state is consulted before the export ends.
+     * Ordering seam used by installation paths: export must finish successfully before installation
+     * can be attempted. A failed export prevents the install callback from running.
      */
     internal fun <T> exportBeforeInstall(export: () -> T, install: (T) -> Unit) {
         val exported = export()
         install(exported)
     }
 
-    /** Exports and verifies the signed APK before opening Android's installer. */
+    /** Exports and verifies a locally produced signed APK before opening Android's installer. */
     fun install(context: Context, apk: File) {
         exportBeforeInstall(
             export = { ApkExport.export(context, apk, ApkExport.appName(context, apk)) },
@@ -102,7 +98,7 @@ object ApkInstaller {
         installExported(context, downloaded.exportedApk)
     }
 
-    /** Installs from the verified Downloads URI; installation does not depend on ADB. */
+    /** Installation uses the verified Downloads URI and never depends on ADB being available. */
     fun installExported(context: Context, exported: ExportedApk) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
             runCatching {
@@ -136,20 +132,5 @@ object ApkInstaller {
         context.startActivity(Intent.createChooser(send, "Share APK").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    private fun isApkContainer(file: File): Boolean {
-        if (!file.isFile || file.length() <= MIN_APK_SIZE) return false
-        val hasZipHeader = file.inputStream().use { input ->
-            val header = ByteArray(2)
-            input.read(header) == 2 &&
-                header[0] == 'P'.code.toByte() &&
-                header[1] == 'K'.code.toByte()
-        }
-        if (!hasZipHeader) return false
-        return runCatching {
-            ZipFile(file).use { it.getEntry("AndroidManifest.xml") != null }
-        }.getOrDefault(false)
-    }
-
     private const val COPY_BUFFER_SIZE = 64 * 1024
-    private const val MIN_APK_SIZE = 1_000L
 }

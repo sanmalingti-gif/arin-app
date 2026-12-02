@@ -7,37 +7,37 @@ import org.junit.Test
 class ApkInstallerOrderTest {
     @Test
     fun exportCompletesBeforeInstallIsAttempted() {
-        val events = mutableListOf<String>()
+        val calls = mutableListOf<String>()
 
         ApkInstaller.exportBeforeInstall(
             export = {
-                events += "export-start"
-                events += "export-complete"
-                "verified-apk"
+                calls += "export-start"
+                calls += "export-verified"
+                "verified Downloads item"
             },
-            install = { exported ->
-                assertEquals("verified-apk", exported)
-                events += "install"
+            install = {
+                assertEquals("verified Downloads item", it)
+                calls += "install"
             },
         )
 
-        assertEquals(listOf("export-start", "export-complete", "install"), events)
+        assertEquals(listOf("export-start", "export-verified", "install"), calls)
     }
 
     @Test
-    fun exportFailurePreventsInstallAttempt() {
-        val events = mutableListOf<String>()
+    fun failedExportPreventsInstallAttempt() {
+        val calls = mutableListOf<String>()
 
         assertThrows(IllegalStateException::class.java) {
-            ApkInstaller.exportBeforeInstall(
+            ApkInstaller.exportBeforeInstall<String>(
                 export = {
-                    events += "export"
+                    calls += "export"
                     throw IllegalStateException("export failed")
                 },
-                install = { events += "install" },
+                install = { calls += "install" },
             )
         }
 
-        assertEquals(listOf("export"), events)
+        assertEquals(listOf("export"), calls)
     }
 }

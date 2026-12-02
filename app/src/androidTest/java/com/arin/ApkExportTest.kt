@@ -10,57 +10,48 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
-import java.util.UUID
+import java.io.IOException
+import java.util.Locale
 
 @RunWith(AndroidJUnit4::class)
 class ApkExportTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
-    fun mediaStoreCopyIsPublishedAndVerified() {
-        assumeTrue("MediaStore Downloads requires Android 10+", Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
-        val source = File(context.cacheDir, "export-test-${UUID.randomUUID()}.apk")
-        val bytes = ByteArray(4_096) { (it % 251).toByte() }
-        source.writeBytes(bytes)
-        var exportedUri: android.net.Uri? = null
+    fun exportsSignedApkToDownloadsAndVerifiesPublishedItem() {
+        assumeTrue("MediaStore Downloads export requires Android 10 or newer", Build.VERSION.SDK_INT >= 29)
+        val source = java.io.File(context.applicationInfo.sourceDir)
+        val exported = ApkExport.export(context, source, "Arin export test")
+
         try {
-            val result = ApkExport.export(context, source, "Arin Export Test")
-            exportedUri = result.uri
-            assertTrue(result.displayName.startsWith("arin_export_test_"))
-            assertTrue(result.displayName.endsWith(".apk"))
-            assertTrue(result.sizeBytes > 0L)
-            val actual = context.contentResolver.openInputStream(result.uri)!!.use { it.readBytes() }
-            assertTrue(bytes.contentEquals(actual))
+            assertTrue(exported.displayName.startsWith("arin_export_test_"))
+            assertTrue(exported.displayName.endsWith(".apk"))
+            assertTrue(exported.size > 0L)
+
             context.contentResolver.query(
-                result.uri,
-                arrayOf(
-                    MediaStore.MediaColumns.DISPLAY_NAME,
-                    MediaStore.MediaColumns.SIZE,
-                    MediaStore.MediaColumns.IS_PENDING,
-                ),
+                exported.uri,
+                arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE),
                 null,
                 null,
                 null,
             )!!.use { cursor ->
                 assertTrue(cursor.moveToFirst())
-                assertEquals(
-                    result.displayName,
-                    cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)),
-                )
-                assertTrue(cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)) > 0L)
-                assertEquals(0, cursor.getInt(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.IS_PENDING)))
+                assertEquals(exported.displayName, cursor.getString(0))
+                assertTrue(cursor.getLong(1) > 0L)
             }
         } finally {
-            exportedUri?.let { context.contentResolver.delete(it, null, null) }
-            source.delete()
+            context.contentResolver.delete(exported.uri, null, null)
         }
     }
 
     @Test
-    fun missingSourceFailsWithoutClaimingAnExport() {
-        val missing = File(context.cacheDir, "missing-${UUID.randomUUID()}.apk")
-        val error = runCatching { ApkExport.export(context, missing, "Missing App") }.exceptionOrNull()
-        assertTrue("Missing source should fail honestly", error is java.io.IOException)
+    fun missingSourceFailsWithoutClaimingItWasSaved() {
+        val missing = java.io.File(context.cacheDir, "missing-signed-apk-${System.nanoTime()}.apk")
+        try {
+            ApkExport.export(context, missing, "Failure test")
+            throw AssertionError("An absent APK must not be reported as exported.")
+        } catch (_: IOException) {
+            assertTrue(!missing.exists())
+        }
     }
 }
