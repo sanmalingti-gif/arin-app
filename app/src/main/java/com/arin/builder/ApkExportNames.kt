@@ -3,44 +3,27 @@ package com.arin.builder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.TimeZone
 
-/** Creates filesystem-safe APK filenames and avoids overwriting names already in use. */
-internal object ApkExportNames {
-    private val unsafeCharacters = Regex("[^a-z0-9._-]+")
+/** Creates safe, timestamped names for APKs exported to public Downloads. */
+object ApkExportNames {
+    private val timestampFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply { isLenient = false }
+    }
 
     fun sanitizeAppName(appName: String): String {
-        val safe = appName
-            .trim()
-            .lowercase(Locale.ROOT)
-            .replace(Regex("\\s+"), "_")
-            .replace(unsafeCharacters, "_")
-            .trim('.', '_', '-')
-            .take(80)
-            .trim('.', '_', '-')
+        val normalized = java.text.Normalizer.normalize(appName, java.text.Normalizer.Form.NFKD)
+        val safe = normalized
+            .lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .take(64)
+            .trimEnd('_')
         return safe.ifBlank { "app" }
     }
 
-    fun timestamp(timeMillis: Long, timeZone: TimeZone = TimeZone.getDefault()): String =
-        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).apply {
-            this.timeZone = timeZone
-        }.format(Date(timeMillis))
-
-    fun fileName(appName: String, timeMillis: Long, collisionNumber: Int = 0): String {
-        val suffix = if (collisionNumber <= 0) "" else "_$collisionNumber"
-        return "${sanitizeAppName(appName)}_${timestamp(timeMillis)}$suffix.apk"
-    }
-
-    fun uniqueFileName(
-        appName: String,
-        timeMillis: Long,
-        existingNames: Set<String>,
-    ): String {
-        var collisionNumber = 0
-        while (true) {
-            val candidate = fileName(appName, timeMillis, collisionNumber)
-            if (candidate !in existingNames) return candidate
-            collisionNumber++
-        }
+    fun fileName(appName: String, completionTimeMillis: Long, collisionIndex: Int = 0): String {
+        val timestamp = timestampFormat.get().format(Date(completionTimeMillis))
+        val suffix = if (collisionIndex <= 0) "" else "_$collisionIndex"
+        return "${sanitizeAppName(appName)}_${timestamp}${suffix}.apk"
     }
 }
