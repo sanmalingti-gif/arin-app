@@ -5,24 +5,42 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-/** Filename construction kept separate so timestamp and collision rules can be tested directly. */
-object ApkExportNames {
-    private val unsafeCharacters = Regex("[^A-Za-z0-9._-]+")
+/** Creates filesystem-safe APK filenames and avoids overwriting names already in use. */
+internal object ApkExportNames {
+    private val unsafeCharacters = Regex("[^a-z0-9._-]+")
 
     fun sanitizeAppName(appName: String): String {
-        val safe = appName.trim()
+        val safe = appName
+            .trim()
+            .lowercase(Locale.ROOT)
+            .replace(Regex("\\s+"), "_")
             .replace(unsafeCharacters, "_")
-            .trim('.', '_', '-', ' ')
-            .lowercase(Locale.US)
+            .trim('.', '_', '-')
+            .take(80)
+            .trim('.', '_', '-')
         return safe.ifBlank { "app" }
     }
 
-    /** Collision zero is the required name; later collisions get a suffix without overwriting. */
-    fun fileName(appName: String, completionTimeMillis: Long, collision: Int = 0): String {
-        val time = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply {
-            timeZone = TimeZone.getDefault()
-        }.format(Date(completionTimeMillis))
-        val suffix = if (collision <= 0) "" else "_$collision"
-        return "${sanitizeAppName(appName)}_${time}${suffix}.apk"
+    fun timestamp(timeMillis: Long, timeZone: TimeZone = TimeZone.getDefault()): String =
+        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).apply {
+            this.timeZone = timeZone
+        }.format(Date(timeMillis))
+
+    fun fileName(appName: String, timeMillis: Long, collisionNumber: Int = 0): String {
+        val suffix = if (collisionNumber <= 0) "" else "_$collisionNumber"
+        return "${sanitizeAppName(appName)}_${timestamp(timeMillis)}$suffix.apk"
+    }
+
+    fun uniqueFileName(
+        appName: String,
+        timeMillis: Long,
+        existingNames: Set<String>,
+    ): String {
+        var collisionNumber = 0
+        while (true) {
+            val candidate = fileName(appName, timeMillis, collisionNumber)
+            if (candidate !in existingNames) return candidate
+            collisionNumber++
+        }
     }
 }

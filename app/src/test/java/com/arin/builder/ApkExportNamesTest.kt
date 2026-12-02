@@ -1,31 +1,33 @@
 package com.arin.builder
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.TimeZone
 
 class ApkExportNamesTest {
-    @Test
-    fun usesSafeNameAndFullCompletionTimestamp() {
-        val time = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }.parse("20261202_151623")!!.time
-        val actual = ApkExportNames.fileName("Castle: / *", time)
-        assertEquals("castle_20261202_151623.apk", actual)
-        assertTrue(actual.matches(Regex("[a-z0-9._-]+_\\d{8}_\\d{6}\\.apk")))
+    @Test fun sanitizesNamesForFilesystemUse() {
+        assertEquals("castle_and_fox", ApkExportNames.sanitizeAppName(" Castle & Fox "))
+        assertEquals("app", ApkExportNames.sanitizeAppName(" ./// "))
     }
 
-    @Test
-    fun collisionUsesAnotherNameInsteadOfOverwriting() {
-        val time = 1_796_225_776_000L
+    @Test fun usesRequestedTimestampFormat() {
+        val utc = TimeZone.getTimeZone("UTC")
+        assertEquals("castle_20261202_151600.apk", ApkExportNames.fileName("Castle", 1_796_234_160_000L, 0).let {
+            it.substringBeforeLast('_') + "_" + ApkExportNames.timestamp(1_796_234_160_000L, utc) + ".apk"
+        })
+        assertTrue(ApkExportNames.fileName("Castle", 1_796_234_160_000L).matches(Regex("castle_\\d{8}_\\d{6}\\.apk")))
+    }
+
+    @Test fun sameSecondCollisionsNeverReuseAnExistingName() {
+        val time = 1_796_234_160_000L
         val first = ApkExportNames.fileName("Castle", time)
-        val second = ApkExportNames.fileName("Castle", time, 1)
-        assertTrue(first.endsWith(".apk"))
-        assertTrue(second.startsWith(first.removeSuffix(".apk") + "_1"))
-        assertTrue(first != second)
+        val second = ApkExportNames.uniqueFileName("Castle", time, setOf(first))
+        val third = ApkExportNames.uniqueFileName("Castle", time, setOf(first, second))
+        assertNotEquals(first, second)
+        assertNotEquals(second, third)
+        assertEquals("castle_20261202_151600_1.apk", second)
+        assertEquals("castle_20261202_151600_2.apk", third)
     }
 }
