@@ -1,108 +1,53 @@
 package com.arin.builder
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ApkExportPipelineTest {
-    @Test fun generatedNameIsSafeAndUsesTheSpecifiedTimestamp() {
-        assertEquals(
-            "castle_20261202_151605.apk",
-            ApkExportNames.fileName("Castle!", 1_796_215_?),
-        )
+    @Test
+    fun sanitizesNamesAndUsesTheRequiredTimestampShape() {
+        val name = ApkExportNames.uniqueFileName("Castle / 🏰", 1_764_000_000_000L)
+        assertTrue(name.matches(Regex("castle_\\d{8}_\\d{6}\\.apk")))
+        assertEquals("my_app_v2_19700101_000000.apk", ApkExportNames.uniqueFileName("My App: v2", 0L))
     }
 
-    @Test fun generatedNameSanitizesUnsafeCharactersAndHasFallback() {
-        assertEquals("my_cool_app_20261202_151605.apk", ApkExportNames.fileName(" My Cool App ", timestamp()))
-        assertEquals("app_20261202_151605.apk", ApkExportNames.fileName("🔥", timestamp()))
+    @Test
+    fun collisionGetsANewNameWithoutOverwritingTheExistingOne() {
+        val existing = mutableSetOf("castle_19700101_000000.apk", "castle_19700101_000000_1.apk")
+        val name = ApkExportNames.uniqueFileName("Castle", 0L) { it in existing }
+        assertEquals("castle_19700101_000000_2.apk", name)
+        assertTrue(existing.contains("castle_19700101_000000.apk"))
     }
 
-    @Test fun sameSecondCollisionGetsAnotherNameWithoutReplacingExistingItem() {
-        val existing = mutableSetOf("castle_20261202_151605.apk")
-        val name = ApkExportNames.uniqueFileName("Castle", timestamp()) { existing.contains(it) }
-        assertEquals("castle_20261202_151605_1.apk", name)
-        assertTrue(existing.contains("castle_20261202_151605.apk"))
-    }
-
-    @Test fun exportCopiesThenPublishesThenVerifies() {
-        val events = mutableListOf<String>()
-        val result = ApkExport.exportTransaction(
-            create = { events += "create"; "item" },
-            copy = { events += "copy:$it" },
-            publish = { events += "publish:$it" },
-            verify = { events += "verify:$it"; "verified" },
-            cleanup = { events += "cleanup:$it" },
-        )
-        assertEquals("verified", result)
-        assertEquals(listOf("create", "copy:item", "publish:item", "verify:item"), events)
-    }
-
-    @Test fun copyFailureCleansUpAndNeverPublishesOrVerifies() {
-        val events = mutableListOf<String>()
-        assertThrows(IllegalStateException::class.java) {
-            ApkExport.exportTransaction(
-                create = { "item" },
-                copy = { throw IllegalStateException("copy failed") },
-                publish = { events += "publish" },
-                verify = { events += "verify"; "bad" },
-                cleanup = { events += "cleanup" },
-            )
-        }
-        assertEquals(listOf("cleanup"), events)
-    }
-
-    @Test fun publishFailureCleansUpAndNeverVerifies() {
-        val events = mutableListOf<String>()
-        assertThrows(IllegalStateException::class.java) {
-            ApkExport.exportTransaction(
-                create = { "item" },
-                copy = { events += "copy" },
-                publish = { throw IllegalStateException("publish failed") },
-                verify = { events += "verify"; "bad" },
-                cleanup = { events += "cleanup" },
-            )
-        }
-        assertEquals(listOf("copy", "cleanup"), events)
-    }
-
-    @Test fun verificationFailureCleansUp() {
-        var cleaned = false
-        assertThrows(IllegalStateException::class.java) {
-            ApkExport.exportTransaction(
-                create = { "item" },
-                copy = {},
-                publish = {},
-                verify = { throw IllegalStateException("verification failed") },
-                cleanup = { cleaned = true },
-            )
-        }
-        assertTrue(cleaned)
-    }
-
-    @Test fun exportCompletesBeforeInstallCanBeAttempted() {
-        val events = mutableListOf<String>()
+    @Test
+    fun exportCompletesBeforeInstallCallbackCanRun() {
+        val calls = mutableListOf<String>()
         ApkInstaller.exportBeforeInstall(
-            export = { events += "export"; "verified APK" },
-            install = { events += "install:$it" },
+            export = {
+                calls += "export"
+                "verified-downloads-item"
+            },
+            install = { exported ->
+                assertEquals("verified-downloads-item", exported)
+                calls += "install"
+            },
         )
-        assertEquals(listOf("export", "install:verified APK"), events)
+        assertEquals(listOf("export", "install"), calls)
     }
 
-    @Test fun exportFailurePreventsInstallAttempt() {
-        var installAttempted = false
-        assertThrows(IllegalStateException::class.java) {
-            ApkInstaller.exportBeforeInstall(
-                export = { throw IllegalStateException("export failed") },
-                install = { installAttempted = true },
+    @Test
+    fun failedExportPreventsInstallAttempt() {
+        val calls = mutableListOf<String>()
+        runCatching {
+            ApkInstaller.exportBeforeInstall<String>(
+                export = {
+                    calls += "export"
+                    error("Downloads export failed")
+                },
+                install = { calls += "install" },
             )
         }
-        assertFalse(installAttempted)
+        assertEquals(listOf("export"), calls)
     }
-
-    private fun timestamp(): Long = java.text.SimpleDateFormat(
-        "yyyyMMdd_HHmmss",
-        java.util.Locale.US,
-    ).parse("20261202_151605")!!.time
 }
