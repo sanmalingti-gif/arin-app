@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
@@ -67,30 +66,34 @@ object ApkInstaller {
                 throw IllegalStateException("The downloaded file isn't a valid APK. Try again, or open the link in the browser.")
             }
 
-            // This is deliberately on the phone and before any installation attempt.
+            // This runs in the phone app after the APK is received, never on the remote build host.
             val exported = ApkExport.export(context, out, ApkExport.appName(context, out))
             DownloadedApk(out, exported)
         }
 
-    /** Exports a locally produced/rebuilt signed APK before exposing any install action. */
+    /** Exports a locally produced or rebuilt signed APK before exposing any install action. */
     fun export(context: Context, apk: File, appName: String = ApkExport.appName(context, apk)): ExportedApk =
         ApkExport.export(context, apk, appName)
 
-    /** Shared ordering point: export must finish and verify before the install callback can run. */
+    /** Shared ordering point used to guarantee that export and verification finish before installation. */
     internal fun <T> exportBeforeInstall(export: () -> T, install: (T) -> Unit) {
         val exported = export()
         install(exported)
     }
 
-    /** Opens Android's installer only after a valid export has been completed. */
+    /** Opens Android's installer only after a verified public Downloads copy exists. */
     fun install(context: Context, apk: File) {
         exportBeforeInstall(
             export = { ApkExport.export(context, apk, ApkExport.appName(context, apk)) },
-            install = { installExported(context, apk, it) },
+            install = { installExported(context, it) },
         )
     }
 
-    fun installExported(context: Context, sourceApk: File, exported: ExportedApk) {
+    fun installExported(context: Context, downloaded: DownloadedApk) {
+        installExported(context, downloaded.exportedApk)
+    }
+
+    fun installExported(context: Context, exported: ExportedApk) {
         if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
             runCatching {
                 context.startActivity(
@@ -103,15 +106,15 @@ object ApkInstaller {
             throw IllegalStateException("Allow \"Install unknown apps\" for Arin, return to Arin, and tap Install.")
         }
 
-        val uri = if (Build.VERSION.SDK_INT >= 29) {
-            exported.uri
-        } else {
-            FileProvider.getUriForFile(context, context.packageName + ".files", sourceApk)
-        }
         val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, ApkExport.APK_MIME_TYPE)
+            .setDataAndType(exported.uri, ApkExport.APK_MIME_TYPE)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
+    }
+
+    /** Compatibility overload for existing callers; installation still uses the verified Downloads copy. */
+    fun installExported(context: Context, sourceApk: File, exported: ExportedApk) {
+        installExported(context, exported)
     }
 
     fun share(context: Context, exported: ExportedApk, title: String) {

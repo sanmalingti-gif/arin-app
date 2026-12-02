@@ -83,7 +83,6 @@ object ApkRebuild {
         val destination = File(outDir, name)
         builtInLinux.inputStream().use { input -> destination.outputStream().use { input.copyTo(it, 1 shl 16) } }
 
-        // Complete and verify the phone-side Downloads export before returning the signed APK.
         try {
             ApkInstaller.export(context, destination, ApkExport.appName(context, destination))
         } catch (error: Exception) {
