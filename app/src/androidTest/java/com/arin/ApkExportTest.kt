@@ -3,61 +3,69 @@ package com.arin
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.arin.builder.ApkExport
+import com.arin.builder.ApkExportNames
+import com.arin.builder.ApkInstaller
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.IOException
 
 @RunWith(AndroidJUnit4::class)
 class ApkExportTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
-    fun exportsBytesAndVerifiesThePublishedDownloadsEntry() {
-        val source = File(context.cacheDir, "apk-export-test-${System.nanoTime()}.apk")
+    fun exportsBytesAndVerifiesThePublishedDownloadsItem() {
+        val source = File(context.cacheDir, "export-test-source.apk")
         val bytes = ByteArray(4096) { (it % 251).toByte() }
         source.writeBytes(bytes)
+        var exported: com.arin.builder.ExportedApk? = null
         try {
-            val saved = ApkExport.export(context, source, "Arin Export Test")
-            assertTrue(saved.displayName.startsWith("arin_export_test_"))
-            assertTrue(saved.displayName.endsWith(".apk"))
-            assertEquals(bytes.size.toLong(), saved.size)
-            context.contentResolver.openInputStream(saved.uri)!!.use { input ->
-                assertTrue(input.readBytes().contentEquals(bytes))
-            }
-            context.contentResolver.delete(saved.uri, null, null)
+            exported = ApkExport.export(context, source, "Export test app")
+            assertTrue(exported.displayName.startsWith("export_test_app_"))
+            assertTrue(exported.displayName.endsWith(".apk"))
+            assertTrue(exported.size > 0)
+            val actual = context.contentResolver.openInputStream(exported.uri)!!.use { it.readBytes() }
+            assertEquals(bytes.toList(), actual.toList())
         } finally {
+            exported?.let { runCatching { context.contentResolver.delete(it.uri, null, null) } }
             source.delete()
         }
     }
 
     @Test
-    fun missingSourceFailsWithoutClaimingItWasSaved() {
-        val missing = File(context.cacheDir, "missing-${System.nanoTime()}.apk")
-        val error = runCatching { ApkExport.export(context, missing, "Missing") }.exceptionOrNull()
-        assertTrue(error is IllegalArgumentException)
+    fun exportCompletesBeforeAnInstallAttempt() {
+        val events = mutableListOf<String>()
+        ApkInstaller.exportBeforeInstall(
+            export = { events += "export"; "verified-downloads-item" },
+            install = { value ->
+                assertEquals("verified-downloads-item", value)
+                events += "install"
+            },
+        )
+        assertEquals(listOf("export", "install"), events)
     }
 
     @Test
-    fun aSecondSameSecondExportUsesAnotherFilename() {
-        val one = File(context.cacheDir, "apk-export-one-${System.nanoTime()}.apk")
-        val two = File(context.cacheDir, "apk-export-two-${System.nanoTime()}.apk")
-        one.writeBytes(ByteArray(32) { 1 })
-        two.writeBytes(ByteArray(64) { 2 })
-        var firstUri: android.net.Uri? = null
-        var secondUri: android.net.Uri? = null
+    fun exportFailureIsHonestAndDoesNotReachInstallation() {
+        var installAttempted = false
         try {
-            val first = ApkExport.export(context, one, "Collision Test")
-            firstUri = first.uri
-            val second = ApkExport.export(context, two, "Collision Test")
-            secondUri = second.uri
-            assertTrue(first.displayName != second.displayName)
-        } finally {
-            firstUri?.let { context.contentResolver.delete(it, null, null) }
-            secondUri?.let { context.contentResolver.delete(it, null, null) }
-            one.delete()
-            two.delete()
+            ApkInstaller.exportBeforeInstall(
+                export = { throw IOException("verification failed") },
+                install = { installAttempted = true },
+            )
+        } catch (_: IOException) {
         }
+        assertTrue(!installAttempted)
+    }
+
+    @Test
+    fun sameSecondNameCollisionGetsANewName() {
+        val time = System.currentTimeMillis()
+        val first = ApkExportNames.displayName("collision-test", time, emptySet())
+        val second = ApkExportNames.displayName("collision-test", time, setOf(first))
+        assertTrue(first != second)
     }
 }

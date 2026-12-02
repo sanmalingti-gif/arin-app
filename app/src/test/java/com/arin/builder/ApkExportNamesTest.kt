@@ -1,7 +1,7 @@
 package com.arin.builder
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -10,32 +10,24 @@ import java.util.TimeZone
 
 class ApkExportNamesTest {
     @Test
-    fun sanitizesAppNameAndUsesCompletionTimestamp() {
-        val time = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }.parse("20261202_151600")!!.time
-
-        val filename = ApkExport.uniqueName(" Castle: Quest / Edition! ", time) { false }
-
-        assertEquals("castle_quest_edition_20261202_1516${"00"}.apk", filename)
+    fun sanitizesNamesForSafeFilesystems() {
+        assertEquals("castle_builder", ApkExportNames.sanitizeAppName(" Castle Builder! "))
+        assertEquals("app", ApkExportNames.sanitizeAppName("..."))
     }
 
     @Test
-    fun findsAFreeNameWithoutOverwritingEarlierApks() {
-        val time = Date(1_765_000_000_000L).time
-        val existing = setOf(
-            ApkExport.uniqueName("Castle", time) { false },
-            ApkExport.uniqueName("Castle", time) { false }.replace(".apk", "_1.apk"),
-        )
-
-        val result = ApkExport.uniqueName("Castle", time) { it in existing }
-
-        assertTrue(result.endsWith("_2.apk"))
-        assertTrue(result.startsWith("castle_"))
+    fun usesCompletionTimeAndRequiredTimestampShape() {
+        val time = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply {
+            timeZone = TimeZone.getDefault()
+        }.format(Date(1_796_234_160_000L))
+        assertEquals("castle_$time.apk", ApkExportNames.displayName("Castle", 1_796_234_160_000L, emptySet()))
     }
 
     @Test
-    fun unsafeOrBlankNamesGetASafeFallback() {
-        assertEquals("app_20261202_151600.apk", ApkExport.uniqueName("🔥 !!!", 1_嬅, { false }))
+    fun avoidsSameSecondNameCollisionWithoutOverwriting() {
+        val first = ApkExportNames.displayName("Castle", 1_796_234_160_000L, emptySet())
+        val second = ApkExportNames.displayName("Castle", 1_796_234_160_000L, setOf(first))
+        assertNotEquals(first, second)
+        assertEquals("${first.removeSuffix(".apk")}_1.apk", second)
     }
 }
