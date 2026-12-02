@@ -2,32 +2,37 @@ package com.arin.builder
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
 
 class ApkExportNamesTest {
     @Test
-    fun sanitizesNamesForSafeFilesystems() {
-        assertEquals("castle_builder", ApkExportNames.sanitizeAppName(" Castle Builder! "))
-        assertEquals("app", ApkExportNames.sanitizeAppName("..."))
+    fun createsTimestampedSafeName() {
+        val name = ApkExportNames.fileName("Castle: Quest / Demo!", 1_796_236_560_000L)
+        assertTrue(name.matches(Regex("[a-z0-9_]+_\\d{8}_\\d{6}\\.apk")))
+        assertTrue(name.startsWith("castle_quest_demo_"))
     }
 
     @Test
-    fun usesCompletionTimeAndRequiredTimestampShape() {
-        val time = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply {
-            timeZone = TimeZone.getDefault()
-        }.format(Date(1_796_234_160_000L))
-        assertEquals("castle_$time.apk", ApkExportNames.displayName("Castle", 1_796_234_160_000L, emptySet()))
+    fun substitutesFallbackForNamesWithoutSafeCharacters() {
+        assertEquals("app", ApkExportNames.sanitizeAppName("✨ / "))
+        assertEquals("app_20261202_151600.apk", ApkExportNames.fileName("✨", 1_796_236_560_000L))
     }
 
     @Test
-    fun avoidsSameSecondNameCollisionWithoutOverwriting() {
-        val first = ApkExportNames.displayName("Castle", 1_796_234_160_000L, emptySet())
-        val second = ApkExportNames.displayName("Castle", 1_796_234_160_000L, setOf(first))
-        assertNotEquals(first, second)
-        assertEquals("${first.removeSuffix(".apk")}_1.apk", second)
+    fun resolvesSameSecondCollisionsWithoutOverwriting() {
+        val occupied = mutableSetOf("castle_20261202_151600.apk", "castle_20261202_151600_1.apk")
+        val next = ApkExportNames.uniqueName("Castle", 1_796_236_560_000L, occupied::contains)
+
+        assertEquals("castle_20261202_151600_2.apk", next)
+        assertNotEquals(occupied.first(), next)
+    }
+
+    @Test
+    fun leavesUnoccupiedTimestampNameUnchanged() {
+        assertEquals(
+            "castle_20261202_151600.apk",
+            ApkExportNames.uniqueName("Castle", 1_796_236_560_000L) { false },
+        )
     }
 }
