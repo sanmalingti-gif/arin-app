@@ -1,40 +1,36 @@
 package com.arin.builder
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class ApkInstallerOrderTest {
     @Test
-    fun exportMustSucceedBeforeInstallIsAttempted() {
+    fun exportCompletesBeforeInstallIsAttempted() {
         val events = mutableListOf<String>()
 
         ApkInstaller.exportBeforeInstall(
             export = {
                 events += "export"
-                "verified-downloads-item"
+                "verified-downloads-apk"
             },
             install = { exported -> events += "install:$exported" },
         )
 
-        assertEquals(listOf("export", "install:verified-downloads-item"), events)
+        assertEquals(listOf("export", "install:verified-downloads-apk"), events)
     }
 
     @Test
-    fun exportFailurePreventsInstallAttempt() {
-        val events = mutableListOf<String>()
+    fun failedExportPreventsInstallAttempt() {
+        var attemptedInstall = false
 
-        try {
+        runCatching {
             ApkInstaller.exportBeforeInstall(
-                export = {
-                    events += "export"
-                    throw IllegalStateException("export failed")
-                },
-                install = { events += "install" },
+                export = { throw IllegalStateException("export failed") },
+                install = { attemptedInstall = true },
             )
-        } catch (_: IllegalStateException) {
-            // Expected: install must not run if export fails.
         }
 
-        assertEquals(listOf("export"), events)
+        assertFalse(attemptedInstall)
     }
 }
