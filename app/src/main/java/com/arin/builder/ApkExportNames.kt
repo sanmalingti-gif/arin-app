@@ -4,26 +4,46 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Creates safe, timestamped names for APKs exported to public Downloads. */
+/** Creates safe, timestamped APK names without replacing an existing download. */
 object ApkExportNames {
-    private val timestampFormat = ThreadLocal.withInitial {
-        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply { isLenient = false }
-    }
+    private val unsafeCharacters = Regex("[^A-Za-z0-9._-]+")
+    private val repeatedSeparators = Regex("[._-]{2,}")
 
     fun sanitizeAppName(appName: String): String {
-        val normalized = java.text.Normalizer.normalize(appName, java.text.Normalizer.Form.NFKD)
-        val safe = normalized
-            .lowercase(Locale.US)
-            .replace(Regex("[^a-z0-9]+"), "_")
-            .trim('_')
-            .take(64)
-            .trimEnd('_')
-        return safe.ifBlank { "app" }
+        val cleaned = appName.trim()
+            .replace(unsafeCharacters, "_")
+            .replace(repeatedSeparators, "_")
+            .trim('.', '_', '-', ' ')
+            .take(80)
+            .trim('.', '_', '-', ' ')
+        return cleaned.ifBlank { "app" }.lowercase(Locale.ROOT)
     }
 
-    fun fileName(appName: String, completionTimeMillis: Long, collisionIndex: Int = 0): String {
-        val timestamp = timestampFormat.get().format(Date(completionTimeMillis))
-        val suffix = if (collisionIndex <= 0) "" else "_$collisionIndex"
-        return "${sanitizeAppName(appName)}_${timestamp}${suffix}.apk"
+    fun timestamp(completionTimeMillis: Long): String =
+        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(completionTimeMillis))
+
+    fun fileName(
+        appName: String,
+        completionTimeMillis: Long,
+        collisionNumber: Int = 0,
+    ): String {
+        val base = "${sanitizeAppName(appName)}_${timestamp(completionTimeMillis)}"
+        val collisionSuffix = if (collisionNumber <= 0) "" else "_${collisionNumber + 1}"
+        return "$base$collisionSuffix.apk"
+    }
+
+    /** Returns the first name not present in [existingNames], comparing case-insensitively. */
+    fun uniqueFileName(
+        appName: String,
+        completionTimeMillis: Long,
+        existingNames: Set<String>,
+    ): String {
+        val existing = existingNames.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
+        var collisionNumber = 0
+        while (true) {
+            val candidate = fileName(appName, completionTimeMillis, collisionNumber)
+            if (candidate.lowercase(Locale.ROOT) !in existing) return candidate
+            collisionNumber++
+        }
     }
 }

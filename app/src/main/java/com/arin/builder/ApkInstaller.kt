@@ -12,7 +12,7 @@ import java.io.IOException
 import java.util.UUID
 import java.util.zip.ZipFile
 
-/** Downloads a built APK inside the app, exports it to phone Downloads, and then opens Android's installer. */
+/** Receives APKs on the phone, exports them, then offers Android installation and sharing. */
 object ApkInstaller {
 
     /** Size in bytes if [url] serves a non-empty file, or null when it isn't available yet. */
@@ -25,13 +25,13 @@ object ApkInstaller {
         }.getOrNull()
     }
 
-    /** Compatibility API: the phone-side export is completed before the file is returned. */
+    /** Compatibility API: returns the phone copy only after its public Downloads export is verified. */
     suspend fun download(context: Context, url: String, onProgress: (Float) -> Unit): File =
         downloadExported(context, url, onProgress).sourceApk
 
     /**
-     * Downloads onto the phone, validates the APK container, exports its exact bytes to public
-     * Downloads, and returns only after that item has been published and verified.
+     * Receives the remote APK into phone-private temporary storage, validates it, and immediately
+     * exports and verifies it in the phone's public Downloads before the caller can install it.
      */
     suspend fun downloadExported(
         context: Context,
@@ -41,7 +41,7 @@ object ApkInstaller {
         val dir = File(context.cacheDir, "apks").apply {
             if (!exists() && !mkdirs()) throw IOException("Couldn't create Arin's temporary APK folder.")
         }
-        val out = File(dir, "received-${UUID.randomUUID()}.apk")
+        val received = File(dir, "received-${UUID.randomUUID()}.apk")
         try {
             Http.client.newCall(Request.Builder().url(url).build()).execute().use { response ->
                 if (!response.isSuccessful) {
@@ -50,30 +50,29 @@ object ApkInstaller {
                 val body = response.body ?: throw IOException("Download failed because the response was empty.")
                 val total = body.contentLength()
                 body.byteStream().use { input ->
-                    out.outputStream().use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        var done = 0L
+                    received.outputStream().use { output ->
+                        val buffer = ByteArray(COPY_BUFFER_SIZE)
+                        var copied = 0L
                         while (true) {
                             val count = input.read(buffer)
                             if (count < 0) break
                             output.write(buffer, 0, count)
-                            done += count
-                            if (total > 0L) onProgress(done.toFloat() / total)
-                            com.arin.selffix.InstallProgress.bytes(out.name, done, total)
+                            copied += count
+                            if (total > 0L) onProgress(copied.toFloat() / total)
+                            com.arin.selffix.InstallProgress.bytes(received.name, copied, total)
                         }
                     }
                 }
             }
 
-            if (!isApkContainer(out)) {
+            if (!isApkContainer(received)) {
                 throw IOException("The downloaded file isn't a valid APK. Try again, or open the link in the browser.")
             }
 
-            // This code runs on the phone after receipt, not on the remote build host.
-            val exported = ApkExport.export(context, out, ApkExport.appName(context, out))
-            DownloadedApk(out, exported)
+            val exported = ApkExport.export(context, received, ApkExport.appName(context, received))
+            DownloadedApk(received, exported)
         } catch (error: Exception) {
-            out.delete()
+            received.delete()
             throw error
         }
     }
@@ -83,15 +82,15 @@ object ApkInstaller {
         ApkExport.export(context, apk, appName)
 
     /**
-     * Ordering seam shared by installation paths. Export and verification must return successfully
-     * before the install callback is invoked.
+     * Ordering seam for installation paths. A failing or unavailable export prevents installation
+     * from being attempted, while no installer or ADB state is consulted before the export ends.
      */
     internal fun <T> exportBeforeInstall(export: () -> T, install: (T) -> Unit) {
         val exported = export()
         install(exported)
     }
 
-    /** Exports and verifies first, then opens Android's package installer. */
+    /** Exports and verifies the signed APK before opening Android's installer. */
     fun install(context: Context, apk: File) {
         exportBeforeInstall(
             export = { ApkExport.export(context, apk, ApkExport.appName(context, apk)) },
@@ -103,7 +102,7 @@ object ApkInstaller {
         installExported(context, downloaded.exportedApk)
     }
 
-    /** Installs from the verified Downloads URI; this does not use or depend on ADB. */
+    /** Installs from the verified Downloads URI; installation does not depend on ADB. */
     fun installExported(context: Context, exported: ExportedApk) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
             runCatching {
@@ -123,7 +122,7 @@ object ApkInstaller {
         context.startActivity(intent)
     }
 
-    /** Compatibility overload; installation still uses the verified Downloads copy. */
+    /** Kept for existing callers; installation always uses the verified Downloads URI. */
     fun installExported(context: Context, sourceApk: File, exported: ExportedApk) {
         installExported(context, exported)
     }
@@ -134,9 +133,7 @@ object ApkInstaller {
             .putExtra(Intent.EXTRA_STREAM, exported.uri)
             .putExtra(Intent.EXTRA_SUBJECT, title)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(
-            Intent.createChooser(send, "Share APK").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
+        context.startActivity(Intent.createChooser(send, "Share APK").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     private fun isApkContainer(file: File): Boolean {
@@ -153,5 +150,6 @@ object ApkInstaller {
         }.getOrDefault(false)
     }
 
+    private const val COPY_BUFFER_SIZE = 64 * 1024
     private const val MIN_APK_SIZE = 1_000L
 }

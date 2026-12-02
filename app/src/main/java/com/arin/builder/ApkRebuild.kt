@@ -8,6 +8,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.UUID
 
 /**
  * Rebuilds a decoded APK project back into an installable APK, signs it, and exports the signed result
@@ -78,14 +79,19 @@ object ApkRebuild {
             ?: throw RebuildError("Rebuild finished but produced no APK path.")
         val builtInLinux = File(Linux.rootfs(context), printed.removePrefix("/"))
         if (!builtInLinux.exists()) throw RebuildError("Couldn't find the rebuilt APK at $printed.")
-        val outDir = File(context.cacheDir, "rebuilt-apks").apply { mkdirs() }
+        val outDir = File(context.cacheDir, "rebuilt-apks").apply {
+            if (!exists() && !mkdirs()) throw RebuildError("Couldn't create the temporary folder for the rebuilt APK.")
+        }
         val name = File(printed).name.ifBlank { "rebuilt-signed.apk" }
-        val destination = File(outDir, name)
-        builtInLinux.inputStream().use { input -> destination.outputStream().use { input.copyTo(it, 1 shl 16) } }
+        val destination = File(outDir, "${UUID.randomUUID()}-$name")
+        builtInLinux.inputStream().use { input ->
+            destination.outputStream().use { output -> input.copyTo(output, 1 shl 16) }
+        }
 
         try {
             ApkInstaller.export(context, destination, ApkExport.appName(context, destination))
         } catch (error: Exception) {
+            destination.delete()
             throw RebuildError("The signed APK was created, but could not be saved to Downloads: ${error.message ?: "unknown export error"}")
         }
         destination
