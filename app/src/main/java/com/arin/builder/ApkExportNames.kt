@@ -3,45 +3,41 @@ package com.arin.builder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.TimeZone
 
-/** Pure filename rules shared by the exporter and its unit tests. */
-object ApkExportNames {
+/** Creates filesystem-safe names for APK copies saved to Downloads. */
+internal object ApkExportNames {
     private val timestampFormat = ThreadLocal.withInitial {
-        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply {
-            timeZone = TimeZone.getDefault()
-            isLenient = false
-        }
+        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
     }
 
-    fun sanitizeAppName(appName: String): String {
-        val normalized = appName.trim()
+    fun sanitizeAppName(value: String): String {
+        val withoutExtension = value.trim().substringBeforeLast('.', value.trim())
+        val safe = withoutExtension
             .lowercase(Locale.ROOT)
-            .replace(Regex("[^a-z0-9]+"), "_")
-            .trim('_')
-            .take(80)
-            .trim('_')
-        return normalized.ifBlank { "app" }
+            .replace(Regex("[^a-z0-9._-]+"), "_")
+            .trim('.', '_', '-', ' ')
+            .take(64)
+        return safe.ifBlank { "app" }
     }
 
-    fun timestamp(millis: Long): String = timestampFormat.get()!!.format(Date(millis))
-
-    fun fileName(appName: String, millis: Long): String =
-        "${sanitizeAppName(appName)}_${timestamp(millis)}.apk"
+    fun baseName(appName: String, completedAtMillis: Long): String {
+        val timestamp = timestampFormat.get().format(Date(completedAtMillis))
+        return "${sanitizeAppName(appName)}_$timestamp.apk"
+    }
 
     /**
-     * Uses the requested timestamp for the first choice. If that exact name exists, appends a
-     * numeric suffix before the extension rather than overwriting any existing download.
+     * Picks the first unused filename without replacing an existing item.
+     * Collisions retain the timestamp and add a numeric suffix before ".apk".
      */
-    fun uniqueName(appName: String, millis: Long, exists: (String) -> Boolean): String {
-        val base = fileName(appName, millis)
-        if (!exists(base)) return base
+    fun uniqueName(appName: String, completedAtMillis: Long, alreadyExists: (String) -> Boolean): String {
+        val base = baseName(appName, completedAtMillis)
+        if (!alreadyExists(base)) return base
 
         val stem = base.removeSuffix(".apk")
         var suffix = 1
         while (true) {
             val candidate = "${stem}_$suffix.apk"
-            if (!exists(candidate)) return candidate
+            if (!alreadyExists(candidate)) return candidate
             suffix++
         }
     }
