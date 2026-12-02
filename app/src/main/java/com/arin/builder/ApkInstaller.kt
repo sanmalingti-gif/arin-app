@@ -74,8 +74,10 @@ object ApkInstaller {
     }
 
     /** Exports any locally produced or rebuilt signed APK to phone Downloads. */
-    fun export(context: Context, apk: File, appName: String = ApkExport.appName(context, apk)): ExportedApk =
-        ApkExport.export(context, apk, appName)
+    fun export(context: Context, apk: File, appName: String = ApkExport.appName(context, apk)): ExportedApk {
+        ApkExport.validateSignedApk(apk)
+        return ApkExport.export(context, apk, appName)
+    }
 
     /**
      * Ordering seam used by installation paths: export must finish successfully before installation
@@ -89,7 +91,7 @@ object ApkInstaller {
     /** Exports and verifies a locally produced signed APK before opening Android's installer. */
     fun install(context: Context, apk: File) {
         exportBeforeInstall(
-            export = { ApkExport.export(context, apk, ApkExport.appName(context, apk)) },
+            export = { export(context, apk, ApkExport.appName(context, apk)) },
             install = { installExported(context, it) },
         )
     }

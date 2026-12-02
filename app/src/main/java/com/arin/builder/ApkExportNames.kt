@@ -4,44 +4,39 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Produces filesystem-safe APK names using the time the APK is exported. */
+/** Creates filesystem-safe, timestamped APK names without replacing an existing name. */
 internal object ApkExportNames {
-    private val timestampFormat = ThreadLocal.withInitial {
-        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
-    }
+    private val unsafeCharacters = Regex("[^a-z0-9_-]+")
 
     fun sanitizeAppName(appName: String): String {
-        val safe = appName
-            .trim()
+        val safe = appName.trim()
             .lowercase(Locale.ROOT)
-            .replace(Regex("[^a-z0-9]+"), "_")
-            .trim('_')
-            .take(80)
-            .trim('_')
+            .replace(unsafeCharacters, "_")
+            .trim('_', '-', '.')
         return safe.ifBlank { "app" }
     }
 
-    fun timestamp(timeMillis: Long): String =
-        timestampFormat.get().format(Date(timeMillis))
+    fun timestamp(completionTimeMillis: Long): String =
+        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date(completionTimeMillis))
 
-    fun fileName(appName: String, timeMillis: Long, collisionIndex: Int = 0): String {
-        val collision = if (collisionIndex <= 0) "" else "_$collisionIndex"
-        return "${sanitizeAppName(appName)}_${timestamp(timeMillis)}$collision.apk"
+    fun fileName(appName: String, completionTimeMillis: Long, collisionIndex: Int = 0): String {
+        val suffix = if (collisionIndex == 0) "" else "_$collisionIndex"
+        return "${sanitizeAppName(appName)}_${timestamp(completionTimeMillis)}$suffix.apk"
     }
 
-    /**
-     * Returns the first candidate not already in use. The same completion timestamp is used for
-     * every collision candidate, so concurrent exports cannot overwrite an existing APK.
-     */
-    fun uniqueFileName(
+    /** Returns the first unused filename, checking the original name before adding a collision suffix. */
+    fun availableFileName(
         appName: String,
-        timeMillis: Long,
-        exists: (String) -> Boolean,
+        completionTimeMillis: Long,
+        alreadyExists: (String) -> Boolean,
     ): String {
         var collisionIndex = 0
         while (true) {
-            val candidate = fileName(appName, timeMillis, collisionIndex)
-            if (!exists(candidate)) return candidate
+            val candidate = fileName(appName, completionTimeMillis, collisionIndex)
+            if (!alreadyExists(candidate)) return candidate
+            if (collisionIndex == Int.MAX_VALUE) {
+                throw IllegalStateException("No unused APK filename is available.")
+            }
             collisionIndex++
         }
     }

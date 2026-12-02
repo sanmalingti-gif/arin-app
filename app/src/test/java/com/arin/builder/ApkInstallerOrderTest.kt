@@ -1,41 +1,43 @@
 package com.arin.builder
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertThrows
+import org.junit.Assert.fail
 import org.junit.Test
 
 class ApkInstallerOrderTest {
     @Test
-    fun exportCompletesBeforeInstallIsAttempted() {
+    fun exportCompletesBeforeInstallAttempt() {
         val calls = mutableListOf<String>()
 
         ApkInstaller.exportBeforeInstall(
             export = {
-                calls += "export-start"
-                calls += "export-verified"
-                "verified Downloads item"
+                calls += "export"
+                "verified-downloads-item"
             },
-            install = {
-                assertEquals("verified Downloads item", it)
+            install = { exported ->
+                assertEquals("verified-downloads-item", exported)
                 calls += "install"
             },
         )
 
-        assertEquals(listOf("export-start", "export-verified", "install"), calls)
+        assertEquals(listOf("export", "install"), calls)
     }
 
     @Test
     fun failedExportPreventsInstallAttempt() {
         val calls = mutableListOf<String>()
 
-        assertThrows(IllegalStateException::class.java) {
-            ApkInstaller.exportBeforeInstall<String>(
+        try {
+            ApkInstaller.exportBeforeInstall(
                 export = {
                     calls += "export"
-                    throw IllegalStateException("export failed")
+                    error("Downloads export failed")
                 },
                 install = { calls += "install" },
             )
+            fail("Expected the export error to be rethrown.")
+        } catch (expected: IllegalStateException) {
+            assertEquals("Downloads export failed", expected.message)
         }
 
         assertEquals(listOf("export"), calls)
